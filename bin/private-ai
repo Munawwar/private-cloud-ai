@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Standalone server mode (keeps VM warm across multiple sequential/parallel pi-private sessions).
+# Usage:
+#   private-ai                      # default 2h max run duration, SPOT
+#   private-ai 3h                   # custom max run duration
+#   private-ai --standard           # on-demand fallback
+#   private-ai --status             # check endpoint + running VMs
+#   private-ai --cleanup | --delete # delete any running private-ai VMs + tunnels
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/.." && pwd)"
+if [[ ! -f "${ROOT_DIR}/config.env" ]]; then
+  echo "ERROR: ${ROOT_DIR}/config.env not found. Copy config.env.example to config.env first." >&2
+  exit 1
+fi
+source "${ROOT_DIR}/config.env"
+source "${ROOT_DIR}/scripts/lib-vm.sh"
+
+DURATION="${MAX_RUN_DURATION}"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cleanup|--delete)
+      vm_cleanup_all
+      exit 0
+      ;;
+    --status)
+      vm_status
+      exit 0
+      ;;
+    --standard)
+      PROVISIONING_MODEL="STANDARD"
+      shift
+      ;;
+    --duration)
+      DURATION="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: private-ai [duration] [--standard] [--status] [--cleanup|--delete]"
+      exit 0
+      ;;
+    *)
+      DURATION="$1"
+      shift
+      ;;
+  esac
+done
+
+VM_NAME=""
+VM_ZONE=""
+TUNNEL_PID=""
+CLEANED_UP=0
+
+cleanup() {
+  local exit_code=$?
+  if [[ "${CLEANED_UP}" == "1" ]]; then
+    return
+  fi
+  CLEANED_UP=1
+  trap - INT TERM EXIT
+  echo ""
+  vm_delete_current
+  exit "${exit_code}"
+}
+trap cleanup INT TERM EXIT
+
+vm_start_and_wait "${DURATION}"
+echo "  Run Pi   : pi-private (in another terminal; reuses this VM)"
+echo "  Stop VM  : Press Ctrl+C in this terminal"
+echo ""
+wait "${TUNNEL_PID}"

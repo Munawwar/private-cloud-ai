@@ -1,0 +1,7 @@
+{
+  "searchRouting": {
+    "providers": ["exa", "duckduckgo"],
+    "fallbackOn": ["transient", "quota", "network", "invalid-response"]
+  },
+  "workflow": "none"
+}

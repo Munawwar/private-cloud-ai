@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# 1-command private Pi launcher:
+# - If 127.0.0.1:8080 is already up (e.g. standalone `private-ai` or another `pi-private`),
+#   connects immediately and does NOT delete the VM when this Pi exits.
+# - Otherwise, auto-provisions an ephemeral Spot L4 + IAP tunnel, runs Pi, and
+#   automatically deletes the VM when Pi exits (or crashes).
+#
+# Wrapper flags (parsed before forwarding remaining flags to `pi`):
+#   --cleanup | --delete    Delete any running private-ai VMs & orphaned tunnels
+#   --status                Show local endpoint health and GCP VM status
+#   --duration <dur>        Max GCP auto-delete cap (default: 2h)
+#   --standard              Use on-demand L4 instead of Spot
+#   --keep                  Don't delete the VM when Pi exits (use --cleanup later)
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+ROOT_DIR="$(cd "$(dirname "${SCRIPT_PATH}")/.." && pwd)"
+if [[ ! -f "${ROOT_DIR}/config.env" ]]; then
+  echo "ERROR: ${ROOT_DIR}/config.env not found. Copy config.env.example to config.env first." >&2
+  exit 1
+fi
+source "${ROOT_DIR}/config.env"
+source "${ROOT_DIR}/scripts/lib-vm.sh"
+
+DURATION="${MAX_RUN_DURATION}"
+KEEP_VM=0
+PI_ARGS=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --cleanup|--delete)
+      vm_cleanup_all
+      exit 0
+      ;;
+    --status)
+      vm_status
+      exit 0
+      ;;
+    --standard)
+      PROVISIONING_MODEL="STANDARD"
+      shift
+      ;;
+    --duration)
+      DURATION="$2"
+      shift 2
+      ;;
+    --keep)
+      KEEP_VM=1
+      shift
+      ;;
+    *)
+      PI_ARGS+=("$1")
+      shift
+      ;;
+  esac
+done
+
+export PI_CODING_AGENT_DIR="${HOME}/.pi-private"
+export DOCLING_ARTIFACTS_PATH="${HOME}/.cache/docling/models"
+
+# Fast path: reuse an already-running server (e.g. from `private-ai` or another `pi-private`)
+if vm_is_healthy; then
+  echo "[pi-private] Reusing active server on http://127.0.0.1:${LOCAL_PORT}/v1"
+  exec pi --agent-dir "${PI_CODING_AGENT_DIR}" --no-mcp "${PI_ARGS[@]}"
+fi
+
+# Self-managed path: spin up VM + tunnel, run Pi, tear down automatically on exit/crash
+VM_NAME=""
+VM_ZONE=""
+TUNNEL_PID=""
+CLEANED_UP=0
+
+cleanup() {
+  local exit_code=$?
+  if [[ "${CLEANED_UP}" == "1" ]]; then
+    return
+  fi
+  CLEANED_UP=1
+  trap - INT TERM EXIT
+  echo ""
+  if [[ "${KEEP_VM}" == "1" && -n "${VM_ZONE}" ]]; then
+    echo "[pi-private] --keep set: leaving VM ${VM_NAME} (${VM_ZONE}) running (auto-deletes <= ${DURATION})."
+    echo "[pi-private] Run 'pi-private --cleanup' when done."
+  else
+    vm_delete_current
+  fi
+  exit "${exit_code}"
+}
+trap cleanup INT TERM EXIT
+
+vm_start_and_wait "${DURATION}"
+
+# Run Pi in foreground; trap ensures VM cleanup even if Pi exits non-zero or crashes
+set +e
+pi --agent-dir "${PI_CODING_AGENT_DIR}" --no-mcp "${PI_ARGS[@]}"
+PI_EXIT=$?
+set -e
+
+exit "${PI_EXIT}"

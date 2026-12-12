@@ -1,0 +1,13 @@
+{
+  "theme": "dark",
+  "defaultProvider": "private-gcp",
+  "defaultModel": "qwen4-35b-a3b",
+  "defaultThinkingLevel": "medium",
+  "hideThinkingBlock": false,
+  "extensions": [
+    "-builtin:llama.cpp"
+  ],
+  "packages": [
+    "npm:pi-web-access"
+  ]
+}

@@ -1,0 +1,7 @@
+# Local personal GCP config (copy from config.env.example)
+config.env
+*.local.env
+
+# Logs & OS clutter
+*.log
+.DS_Store
